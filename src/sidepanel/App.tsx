@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useState, useRef } from 'react';
-import { ConfigProvider, App as AntApp, theme, Layout, Tabs, Input, Space, Button, Card, Tag, Empty, Modal, Form } from 'antd';
-import { publicPrompts as defaultPublicPrompts } from '../data/public-prompts';
+import { ConfigProvider, App as AntApp, theme, Layout, Tabs, Input, Button, Card, Empty, Modal, Form } from 'antd';
+import zhCN from 'antd/locale/zh_CN';
+import enUS from 'antd/locale/en_US';
+import { getPublicPrompts } from '../data/public-prompts';
+import { getLocale, t, type Locale } from '../i18n';
 
 type Prompt = {
   id: string;
@@ -12,37 +15,50 @@ type Prompt = {
 
 const LS_KEY = 'pp_custom_prompts';
 
-const { Header, Content } = Layout;
+const { Header } = Layout;
 
-// 默认"我的"提示词
-const DEFAULT_CUSTOM_PROMPT: Prompt = {
-  id: 'default-translator',
-  title: '中英文翻译助手',
-  role: 'Translator',
-  description: '你作为一个中英文翻译的角色给出提示词，帮助用户翻译文件。',
-  isPublic: false
-};
+// 获取默认提示词（根据当前语言）
+function getDefaultCustomPrompt(locale: Locale): Prompt {
+  return {
+    id: 'default-translator',
+    title: t('defaultPrompt.title', locale),
+    role: 'Translator',
+    description: t('defaultPrompt.description', locale),
+    isPublic: false
+  };
+}
 
-function loadCustom(): Prompt[] {
+function loadCustom(locale?: Locale): Prompt[] {
   try {
+    const currentLocale = locale || getLocale();
     const raw = localStorage.getItem(LS_KEY);
     if (!raw) {
       // 如果localStorage为空，初始化默认提示词
-      const defaultList = [DEFAULT_CUSTOM_PROMPT];
+      const defaultList = [getDefaultCustomPrompt(currentLocale)];
       localStorage.setItem(LS_KEY, JSON.stringify(defaultList));
       return defaultList;
     }
     const arr = JSON.parse(raw);
     if (!Array.isArray(arr) || arr.length === 0) {
       // 如果是空数组，也初始化默认提示词
-      const defaultList = [DEFAULT_CUSTOM_PROMPT];
+      const defaultList = [getDefaultCustomPrompt(currentLocale)];
       localStorage.setItem(LS_KEY, JSON.stringify(defaultList));
       return defaultList;
     }
+    
+    // 检查是否存在默认提示词，如果存在则根据当前语言环境更新
+    const defaultPromptIndex = arr.findIndex((p: Prompt) => p.id === 'default-translator');
+    if (defaultPromptIndex !== -1) {
+      // 更新默认提示词为当前语言版本
+      arr[defaultPromptIndex] = getDefaultCustomPrompt(currentLocale);
+      localStorage.setItem(LS_KEY, JSON.stringify(arr));
+    }
+    
     return arr;
   } catch {
     // 解析失败，初始化默认提示词
-    const defaultList = [DEFAULT_CUSTOM_PROMPT];
+    const currentLocale = locale || getLocale();
+    const defaultList = [getDefaultCustomPrompt(currentLocale)];
     localStorage.setItem(LS_KEY, JSON.stringify(defaultList));
     return defaultList;
   }
@@ -75,36 +91,56 @@ function useDebounce<T>(value: T, delay: number): T {
 
 function AppContent() {
   const { message, modal } = AntApp.useApp();
-  const [activeKey, setActiveKey] = useState<'public' | 'custom'>('custom'); // 默认显示"我的"
+  const [locale] = useState<Locale>(getLocale());
+  const [activeKey, setActiveKey] = useState<'public' | 'custom'>('custom');
   const [publicPrompts, setPublicPrompts] = useState<Prompt[]>([]);
-  const [customPrompts, setCustomPrompts] = useState<Prompt[]>(loadCustom());
+  const [customPrompts, setCustomPrompts] = useState<Prompt[]>(() => loadCustom(locale));
   const [query, setQuery] = useState('');
-  const debouncedQuery = useDebounce(query, 300); // 300ms 防抖
+  const debouncedQuery = useDebounce(query, 300);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editing, setEditing] = useState<Prompt | null>(null);
   const [form] = Form.useForm<Pick<Prompt, 'title' | 'role' | 'description'>>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   
-  // 卡片展开/折叠状态（使用 Set 存储已展开的卡片 ID）
+  // 卡片展开/折叠状态
   const [expandedCards, setExpandedCards] = useState<Set<string>>(new Set());
   
-  // 计算 Header 高度（用于内容区域 padding）- 必须在所有条件返回之前
+  // Header 高度
   const headerRef = useRef<HTMLElement>(null);
-  const [headerHeight, setHeaderHeight] = useState(100); // 初始值设置得小一些，避免初始间距过大
+  const [headerHeight, setHeaderHeight] = useState(100);
+
+
+  // 更新 HTML lang 属性
+  useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
 
   useEffect(() => {
-    // 直接使用导入的公共提示词数据（同步加载）
-    setPublicPrompts(defaultPublicPrompts);
+    setPublicPrompts(getPublicPrompts(locale));
     setLoading(false);
     setError(null);
-  }, []);
+  }, [locale]);
+
+  // 当语言环境变化时，更新自定义提示词列表中的默认提示词
+  useEffect(() => {
+    setCustomPrompts(prev => {
+      const defaultPromptIndex = prev.findIndex(p => p.id === 'default-translator');
+      if (defaultPromptIndex !== -1) {
+        // 更新默认提示词为当前语言版本
+        const updated = [...prev];
+        updated[defaultPromptIndex] = getDefaultCustomPrompt(locale);
+        return updated;
+      }
+      return prev;
+    });
+  }, [locale]);
 
   useEffect(() => {
     saveCustom(customPrompts);
   }, [customPrompts]);
 
-  // Header 高度更新逻辑 - 立即测量，避免初始间距过大
+  // Header 高度更新逻辑
   useEffect(() => {
     const updateHeight = () => {
       if (headerRef.current) {
@@ -112,17 +148,15 @@ function AppContent() {
         setHeaderHeight(height);
       }
     };
-    // 使用 requestAnimationFrame 确保 DOM 已渲染，然后立即测量
     requestAnimationFrame(() => {
       updateHeight();
-      // 再延迟一帧确保完全渲染
       requestAnimationFrame(() => {
         updateHeight();
       });
     });
     window.addEventListener('resize', updateHeight);
     return () => window.removeEventListener('resize', updateHeight);
-  }, [activeKey, loading]); // 当 Tab 切换或 loading 状态变化时重新计算
+  }, [activeKey, loading, locale]);
 
   // 使用防抖后的搜索词进行筛选
   const list = useMemo(() => {
@@ -143,8 +177,8 @@ function AppContent() {
   function handleCopy(p: Prompt) {
     const text = p.description;
     navigator.clipboard.writeText(text)
-      .then(() => message.success('已复制到剪贴板'))
-      .catch(() => message.success('已复制到剪贴板'));
+      .then(() => message.success(t('prompts.copySuccess')))
+      .catch(() => message.success(t('prompts.copySuccess')));
   }
 
   function openCreate() {
@@ -161,14 +195,14 @@ function AppContent() {
 
   function onDelete(p: Prompt) {
     modal.confirm({
-      title: '确认删除？',
-      content: '删除后不可恢复。',
-      okText: '删除',
+      title: t('prompts.deleteConfirm'),
+      content: t('prompts.deleteContent'),
+      okText: t('common.delete'),
       okButtonProps: { danger: true },
-      cancelText: '取消',
+      cancelText: t('common.cancel'),
       onOk: () => {
         setCustomPrompts(prev => prev.filter(x => x.id !== p.id));
-        message.success('已删除');
+        message.success(t('prompts.deleteSuccess'));
       }
     });
   }
@@ -177,18 +211,17 @@ function AppContent() {
     form.validateFields().then(values => {
       if (editing) {
         setCustomPrompts(prev => prev.map(x => x.id === editing.id ? { ...x, ...values } : x));
-        message.success('已保存');
+        message.success(t('prompts.saveSuccess'));
       } else {
         const item: Prompt = { id: uid(), isPublic: false, ...values } as Prompt;
         setCustomPrompts(prev => [item, ...prev]);
-        message.success('已创建');
+        message.success(t('prompts.createSuccess'));
       }
       setEditorOpen(false);
       setEditing(null);
     });
   }
 
-  // 切换卡片展开/折叠状态
   function toggleCardExpand(cardId: string) {
     setExpandedCards(prev => {
       const newSet = new Set(prev);
@@ -205,7 +238,7 @@ function AppContent() {
     if (list.length === 0) {
       return (
         <div className="centered-container" style={{ padding: '60px 16px', textAlign: 'center' }}>
-          <Empty description={readonly ? '暂无公共提示词' : '暂无我的提示词，点击右上角"新建提示词"'} />
+          <Empty description={readonly ? t('prompts.noPublicPrompts') : t('prompts.noCustomPrompts')} />
         </div>
       );
     }
@@ -267,19 +300,19 @@ function AppContent() {
                     transition: 'all 0.2s ease-in-out'
                   }}
                 >
-                  {expandedCards.has(p.id) ? '收起' : '展开'}
+                  {expandedCards.has(p.id) ? t('common.collapse') : t('common.expand')}
                 </Button>
                 <div style={{ display: 'flex', gap: 8 }}>
                   <Button type="text" size="small" onClick={() => handleCopy(p)}>
-                    复制
+                    {t('common.copy')}
                   </Button>
                   {!readonly && (
                     <>
                       <Button type="text" size="small" onClick={() => openEdit(p)}>
-                        编辑
+                        {t('common.edit')}
                       </Button>
                       <Button type="text" size="small" danger onClick={() => onDelete(p)}>
-                        删除
+                        {t('common.delete')}
                       </Button>
                     </>
                   )}
@@ -299,7 +332,7 @@ function AppContent() {
         </Header>
         <div style={{ paddingTop: `${headerHeight}px`, minHeight: '100vh', background: 'transparent' }}>
           <div className="centered-container" style={{ padding: '60px 16px', textAlign: 'center' }}>
-            <p style={{ color: 'var(--muted)' }}>正在加载...</p>
+            <p style={{ color: 'var(--muted)' }}>{t('common.loading')}</p>
           </div>
         </div>
       </>
@@ -314,13 +347,15 @@ function AppContent() {
         </Header>
         <div style={{ paddingTop: `${headerHeight}px`, minHeight: '100vh', background: 'transparent' }}>
           <div className="centered-container" style={{ padding: '60px 16px', textAlign: 'center' }}>
-            <div style={{ color: '#ef4444', marginBottom: 16 }}>错误: {error}</div>
-            <Button type="primary" onClick={() => window.location.reload()}>重试</Button>
+            <div style={{ color: '#ef4444', marginBottom: 16 }}>{t('common.error')}: {error}</div>
+            <Button type="primary" onClick={() => window.location.reload()}>{t('common.retry')}</Button>
           </div>
         </div>
       </>
     );
   }
+
+  const antdLocale = locale === 'zh-CN' ? zhCN : enUS;
 
   return (
     <>
@@ -330,15 +365,15 @@ function AppContent() {
             activeKey={activeKey}
             onChange={k => setActiveKey(k as 'public' | 'custom')}
             items={[
-              { key: 'custom', label: '我的' },
-              { key: 'public', label: '公共' }
+              { key: 'custom', label: t('tabs.custom') },
+              { key: 'public', label: t('tabs.public') }
             ]}
           />
           
           <div className="search-container">
             <Input.Search 
               allowClear 
-              placeholder="搜索标题/角色/描述..." 
+              placeholder={t('prompts.searchPlaceholder')} 
               value={query} 
               onChange={e => setQuery(e.target.value)}
               onSearch={value => setQuery(value)}
@@ -346,7 +381,7 @@ function AppContent() {
             />
             {activeKey === 'custom' && (
               <Button type="primary" className="sky-primary" onClick={openCreate}>
-                新建提示词
+                {t('prompts.newPrompt')}
               </Button>
             )}
           </div>
@@ -363,21 +398,21 @@ function AppContent() {
       </div>
 
       <Modal
-        title={editing ? '编辑提示词' : '新建提示词'}
+        title={editing ? t('prompts.editPrompt') : t('prompts.createPrompt')}
         open={editorOpen}
         onCancel={() => { setEditorOpen(false); setEditing(null); }}
         onOk={onSave}
-        okText="保存"
-        cancelText="取消"
+        okText={t('common.save')}
+        cancelText={t('common.cancel')}
       >
         <Form form={form} layout="vertical">
-          <Form.Item label="标题" name="title" rules={[{ required: true, message: '请输入标题' }]}>
+          <Form.Item label={t('prompts.title')} name="title" rules={[{ required: true, message: t('prompts.titleRequired') }]}>
             <Input />
           </Form.Item>
-          <Form.Item label="角色" name="role" rules={[{ required: true, message: '请输入角色' }]}>
+          <Form.Item label={t('prompts.role')} name="role" rules={[{ required: true, message: t('prompts.roleRequired') }]}>
             <Input />
           </Form.Item>
-          <Form.Item label="描述" name="description" rules={[{ required: true, message: '请输入描述' }]}>
+          <Form.Item label={t('prompts.description')} name="description" rules={[{ required: true, message: t('prompts.descriptionRequired') }]}>
             <Input.TextArea rows={6} />
           </Form.Item>
         </Form>
@@ -387,8 +422,12 @@ function AppContent() {
 }
 
 export default function App() {
+  const [locale] = useState<Locale>(getLocale());
+  const antdLocale = locale === 'zh-CN' ? zhCN : enUS;
+
   return (
     <ConfigProvider
+      locale={antdLocale}
       theme={{
         algorithm: theme.defaultAlgorithm,
         token: {
@@ -415,5 +454,3 @@ export default function App() {
     </ConfigProvider>
   );
 }
-
-
